@@ -1,0 +1,812 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Small House Tour — Interactive 3D</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #87ceeb;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #fff; }
+  #app { position: fixed; inset: 0; }
+  #app canvas { display: block; touch-action: none; }
+  .panel { position: fixed; z-index: 10; }
+  #title { top: 14px; left: 16px; pointer-events: none; }
+  #title h1 { font-size: 22px; font-weight: 700; letter-spacing: .5px; text-shadow: 0 2px 8px rgba(0,0,0,.6); }
+  #title p { font-size: 12px; opacity: .85; margin-top: 3px; text-shadow: 0 1px 6px rgba(0,0,0,.6); }
+  #controls { top: 14px; right: 14px; display: flex; gap: 8px; flex-wrap: wrap;
+    justify-content: flex-end; max-width: 62vw; }
+  #rooms { top: 64px; right: 14px; display: flex; gap: 8px; flex-wrap: wrap;
+    justify-content: flex-end; max-width: 62vw; }
+  .btn { pointer-events: auto; cursor: pointer; border: 1px solid rgba(255,255,255,.3);
+    background: rgba(20, 30, 45, .65); color: #fff; backdrop-filter: blur(6px);
+    padding: 8px 14px; border-radius: 20px; font-size: 13px; font-weight: 600; }
+  .btn:active { background: rgba(90, 130, 80, .7); }
+  .btn.active { background: rgba(255, 196, 107, .85); color: #222; border-color: rgba(255,196,107,.9); }
+  #hint { left: 50%; transform: translateX(-50%); bottom: 16px; width: min(420px, 86vw);
+    background: rgba(20, 30, 45, .55); border: 1px solid rgba(255,255,255,.18);
+    border-radius: 14px; padding: 9px 14px; backdrop-filter: blur(6px); text-align: center;
+    font-size: 11px; opacity: .85; }
+  #info { left: 16px; bottom: 16px; width: min(320px, 86vw); display: none;
+    background: rgba(20, 30, 45, .78); border: 1px solid rgba(255,255,255,.2);
+    border-radius: 14px; padding: 14px 16px; backdrop-filter: blur(8px); }
+  #info.show { display: block; }
+  #info h2 { font-size: 18px; margin-bottom: 4px; }
+  #info p { font-size: 13px; line-height: 1.5; opacity: .9; }
+  #info .close { position: absolute; top: 8px; right: 12px; cursor: pointer; font-size: 16px; opacity: .7; }
+  #loading { position: fixed; inset: 0; z-index: 20; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 14px; background: #87ceeb; transition: opacity .6s; }
+  #loading.done { opacity: 0; pointer-events: none; }
+  .spin { width: 44px; height: 44px; border-radius: 50%; border: 3px solid rgba(255,255,255,.4);
+    border-top-color: #ff8c42; animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #loading p { font-size: 14px; opacity: .85; color: #223; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="loading"><div class="spin"></div><p>Building the little house…</p></div>
+<div class="panel" id="title">
+  <h1>🏡 Small House Tour</h1>
+  <p>Drag to look around &nbsp;·&nbsp; Scroll / pinch to zoom &nbsp;·&nbsp; Tap the door &amp; furniture</p>
+</div>
+<div class="panel" id="controls">
+  <button class="btn" id="tourBtn">🚀 Tour</button>
+  <button class="btn" id="roofBtn">🏠 Hide roof</button>
+  <button class="btn" id="nightBtn">🌙 Night</button>
+  <button class="btn" id="resetBtn">🔄 Reset view</button>
+  <button class="btn" id="labelBtn">🏷️ Labels</button>
+  <button class="btn" id="soundBtn">🔇 Sound</button>
+  <button class="btn" id="fsBtn">⛶ Fullscreen</button>
+</div>
+<div class="panel" id="rooms">
+  <button class="btn roomBtn active" data-room="exterior">🌳 Exterior</button>
+  <button class="btn roomBtn" data-room="living">🛋️ Living Room</button>
+  <button class="btn roomBtn" data-room="kitchen">🍳 Kitchen</button>
+  <button class="btn roomBtn" data-room="bedroom">🛏️ Bedroom</button>
+</div>
+<div class="panel" id="hint">A cozy little house — take the tour, peek inside, and try the night lights ✨</div>
+<div class="panel" id="info">
+  <span class="close" id="infoClose">✕</span>
+  <h2 id="infoName"></h2>
+  <p id="infoText"></p>
+</div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+} }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const app = document.getElementById('app');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.1;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+app.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87ceeb);
+scene.fog = new THREE.Fog(0x87ceeb, 60, 140);
+
+const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 500);
+const HOME_POS = new THREE.Vector3(11, 8, 15);
+const HOME_TG = new THREE.Vector3(0, 1, 0);
+camera.position.copy(HOME_POS);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.06;
+controls.minDistance = 2;
+controls.maxDistance = 60;
+controls.maxPolarAngle = Math.PI * 0.52;
+controls.target.copy(HOME_TG);
+
+// ---------- sound (Web Audio, no files) ----------
+let soundOn = false;
+let audioCtx = null;
+function chime() {
+  if (!soundOn) return;
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const t = audioCtx.currentTime;
+    [659.25, 880].forEach((f, i) => {
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.type = 'sine'; o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, t + i * 0.12);
+      g.gain.exponentialRampToValueAtTime(0.18, t + i * 0.12 + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + i * 0.12 + 0.5);
+      o.connect(g).connect(audioCtx.destination);
+      o.start(t + i * 0.12); o.stop(t + i * 0.12 + 0.55);
+    });
+  } catch (e) { /* audio unavailable */ }
+}
+const soundBtn = document.getElementById('soundBtn');
+soundBtn.addEventListener('click', () => {
+  soundOn = !soundOn;
+  soundBtn.textContent = soundOn ? '🔊 Sound' : '🔇 Sound';
+  soundBtn.classList.toggle('active', soundOn);
+  if (soundOn) chime();
+});
+
+// ---------- lights ----------
+const hemi = new THREE.HemisphereLight(0xbfd9ff, 0x8a7a5a, 0.9);
+scene.add(hemi);
+const sunLight = new THREE.DirectionalLight(0xfff2d0, 1.6);
+sunLight.position.set(20, 30, 12);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(1024, 1024);
+sunLight.shadow.camera.left = -20; sunLight.shadow.camera.right = 20;
+sunLight.shadow.camera.top = 20; sunLight.shadow.camera.bottom = -20;
+scene.add(sunLight);
+scene.add(new THREE.AmbientLight(0xffffff, 0.25));
+
+// ---------- helpers ----------
+function mat(color, rough = 0.9) {
+  return new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: 0 });
+}
+function box(w, h, d, color, x, y, z, parent = scene, rough = 0.9) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat(color, rough));
+  m.position.set(x, y, z);
+  m.castShadow = true; m.receiveShadow = true;
+  parent.add(m);
+  return m;
+}
+function cyl(rt, rb, h, color, x, y, z, parent = scene, seg = 20) {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg), mat(color));
+  m.position.set(x, y, z);
+  m.castShadow = true; m.receiveShadow = true;
+  parent.add(m);
+  return m;
+}
+function sph(r, color, x, y, z, parent = scene, w = 20, h = 16) {
+  const m = new THREE.Mesh(new THREE.SphereGeometry(r, w, h), mat(color));
+  m.position.set(x, y, z);
+  m.castShadow = true; m.receiveShadow = true;
+  parent.add(m);
+  return m;
+}
+function glowTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 256;
+  const g = c.getContext('2d');
+  const grad = g.createRadialGradient(128, 128, 0, 128, 128, 128);
+  grad.addColorStop(0, 'rgba(255, 220, 130, 0.95)');
+  grad.addColorStop(0.4, 'rgba(255, 170, 60, 0.4)');
+  grad.addColorStop(1, 'rgba(255, 140, 40, 0)');
+  g.fillStyle = grad; g.fillRect(0, 0, 256, 256);
+  return new THREE.CanvasTexture(c);
+}
+function makeLabel(text, scale = 1) {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 64;
+  const g = c.getContext('2d');
+  g.font = 'bold 30px -apple-system, Segoe UI, sans-serif';
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.shadowColor = 'rgba(0,0,0,0.9)'; g.shadowBlur = 8;
+  g.fillStyle = '#fff'; g.fillText(text, 128, 34);
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false }));
+  sprite.scale.set(5 * scale, 1.25 * scale, 1);
+  return sprite;
+}
+
+const clickables = [];
+const labels = [];
+const windowGlass = [];   // materials swapped day/night
+const lampLights = [];    // point lights, on at night
+
+// ---------- ground, sky, sun, moon, stars, clouds ----------
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(120, 120), mat(0x7cbf5a));
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+const sunSprite = new THREE.Sprite(new THREE.SpriteMaterial({
+  map: glowTexture(), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+sunSprite.scale.set(22, 22, 1);
+sunSprite.position.set(45, 38, -55);
+scene.add(sunSprite);
+
+const moonSprite = new THREE.Sprite(new THREE.SpriteMaterial({
+  map: glowTexture(), color: 0xdfe8ff, blending: THREE.AdditiveBlending,
+  depthWrite: false, transparent: true }));
+moonSprite.scale.set(14, 14, 1);
+moonSprite.position.set(-40, 34, -50);
+moonSprite.visible = false;
+scene.add(moonSprite);
+
+const starGeo = new THREE.BufferGeometry();
+{
+  const N = 500, pos = new Float32Array(N * 3);
+  for (let i = 0; i < N; i++) {
+    const a = Math.random() * Math.PI * 2, e = Math.random() * Math.PI * 0.45 + 0.08, r = 110;
+    pos[i * 3] = r * Math.cos(e) * Math.cos(a);
+    pos[i * 3 + 1] = r * Math.sin(e);
+    pos[i * 3 + 2] = r * Math.cos(e) * Math.sin(a);
+  }
+  starGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+}
+const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({
+  color: 0xffffff, size: 0.9, sizeAttenuation: false, transparent: true, opacity: 0.9 }));
+stars.visible = false;
+scene.add(stars);
+
+const clouds = [];
+function makeCloud(x, y, z, s) {
+  const g = new THREE.Group();
+  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1 });
+  [[0, 0, 0, 1.6], [1.7, -0.2, 0.3, 1.2], [-1.6, -0.15, -0.2, 1.1], [0.6, 0.5, -0.3, 1.0]].forEach(p => {
+    const b = new THREE.Mesh(new THREE.SphereGeometry(p[3], 16, 12), m);
+    b.position.set(p[0], p[1], p[2]);
+    g.add(b);
+  });
+  g.position.set(x, y, z);
+  g.scale.setScalar(s);
+  scene.add(g);
+  clouds.push(g);
+}
+makeCloud(-18, 16, -25, 1.2);
+makeCloud(14, 19, -30, 1.5);
+makeCloud(24, 15, 10, 1.0);
+makeCloud(-28, 18, 14, 1.3);
+
+// ---------- garden: path, fence, trees, flowers ----------
+const pathMat = mat(0xcfc4ae);
+for (let i = 0; i < 6; i++) {
+  const slab = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.08, 1.1), pathMat);
+  slab.position.set(0, 0.04, 4 + i * 1.25);
+  slab.receiveShadow = true;
+  scene.add(slab);
+}
+const fenceMat = mat(0xf5efe0);
+for (let x = -7; x <= 7; x += 1) {
+  box(0.12, 1.0, 0.12, 0xf5efe0, x, 0.5, 10.2);
+}
+box(14.2, 0.08, 0.08, 0xf5efe0, 0, 0.85, 10.2);
+box(14.2, 0.08, 0.08, 0xf5efe0, 0, 0.45, 10.2);
+for (let z = -7; z <= 10; z += 1) {
+  box(0.12, 1.0, 0.12, 0xf5efe0, -7, 0.5, z);
+  box(0.12, 1.0, 0.12, 0xf5efe0, 7, 0.5, z);
+}
+box(0.08, 0.08, 17.2, 0xf5efe0, -7, 0.85, 1.5);
+box(0.08, 0.08, 17.2, 0xf5efe0, 7, 0.85, 1.5);
+
+function makeTree(x, z, s = 1) {
+  const g = new THREE.Group();
+  cyl(0.18 * s, 0.25 * s, 1.6 * s, 0x7a5230, 0, 0.8 * s, 0, g);
+  sph(1.1 * s, 0x3f8f3a, 0, 2.3 * s, 0, g);
+  sph(0.8 * s, 0x4da344, 0.7 * s, 1.8 * s, 0.3 * s, g);
+  sph(0.75 * s, 0x357c31, -0.65 * s, 1.9 * s, -0.3 * s, g);
+  g.position.set(x, 0, z);
+  scene.add(g);
+}
+makeTree(-6.2, -2, 1.15);
+makeTree(6.4, 0.5, 1.0);
+makeTree(-6.0, 5.5, 0.9);
+makeTree(5.8, -4.5, 1.2);
+
+const flowerColors = [0xff6b9d, 0xffd166, 0xc084fc, 0xff8c42, 0xffffff];
+[[-2.2, 3.6], [-1.4, 3.7], [1.6, 3.6], [2.4, 3.7], [-3.2, 3.6], [3.2, 3.6]].forEach((p, i) => {
+  cyl(0.03, 0.03, 0.35, 0x2f7d32, p[0], 0.18, p[1]);
+  sph(0.13, flowerColors[i % flowerColors.length], p[0], 0.42, p[1], scene, 10, 8);
+});
+
+// ---------- the house ----------
+const WALL = 0xf3e6c8;   // warm cream walls
+const TRIM = 0xffffff;
+const ROOF_C = 0xb5542c; // terracotta roof
+const FLOOR_C = 0xb08954;
+
+// floor
+box(8.3, 0.12, 6.3, FLOOR_C, 0, 0.06, 0);
+// front wall (z = 3) with door gap x -0.5..0.5
+box(3.5, 2.6, 0.15, WALL, -2.25, 1.3, 3);
+box(3.5, 2.6, 0.15, WALL, 2.25, 1.3, 3);
+box(1.0, 0.6, 0.15, WALL, 0, 2.3, 3); // lintel above door
+// back wall (z = -3)
+box(8, 2.6, 0.15, WALL, 0, 1.3, -3);
+// side walls (x = ±4)
+box(0.15, 2.6, 6, WALL, -4, 1.3, 0);
+box(0.15, 2.6, 6, WALL, 4, 1.3, 0);
+// interior partition x = 0 (doorway gap z 0.6..1.4)
+box(0.12, 2.6, 3.6, WALL, 0, 1.3, -1.2);
+box(0.12, 2.6, 1.6, WALL, 0, 1.3, 2.2);
+// interior partition z = 0, x 0..4 (doorway gap x 1.2..2.2)
+box(1.2, 2.6, 0.12, WALL, 0.6, 1.3, 0);
+box(1.8, 2.6, 0.12, WALL, 3.1, 1.3, 0);
+
+// gable triangles (x = ±4 ends)
+{
+  const shape = new THREE.Shape();
+  shape.moveTo(-3, 0); shape.lineTo(3, 0); shape.lineTo(0, 1.5); shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.15, bevelEnabled: false });
+  const gmat = mat(WALL);
+  [-4.07, 3.92].forEach(x => {
+    const g = new THREE.Mesh(geo, gmat);
+    g.rotation.y = Math.PI / 2;
+    g.position.set(x, 2.6, 0);
+    g.castShadow = true; g.receiveShadow = true;
+    scene.add(g);
+  });
+}
+
+// roof group (toggleable)
+const roofGroup = new THREE.Group();
+{
+  const slopeGeo = new THREE.BoxGeometry(9.2, 0.14, 3.9);
+  const rmat = mat(ROOF_C, 0.85);
+  const left = new THREE.Mesh(slopeGeo, rmat);
+  left.position.set(0, 3.35, 1.55); left.rotation.x = 0.4636;
+  const right = new THREE.Mesh(slopeGeo, rmat);
+  right.position.set(0, 3.35, -1.55); right.rotation.x = -0.4636;
+  left.castShadow = true; right.castShadow = true;
+  roofGroup.add(left, right);
+  // ridge beam
+  box(9.2, 0.16, 0.2, 0x8a3d1e, 0, 4.12, 0, roofGroup);
+  // chimney
+  box(0.7, 1.6, 0.7, 0x9a6a5a, 2.5, 3.9, -1.2, roofGroup);
+  box(0.9, 0.15, 0.9, 0x6e4a3a, 2.5, 4.75, -1.2, roofGroup);
+}
+scene.add(roofGroup);
+
+// front door (hinged pivot at x = -0.5)
+const doorPivot = new THREE.Group();
+doorPivot.position.set(-0.5, 0, 3);
+const doorMesh = box(1.0, 2.0, 0.08, 0x7a4a21, 0.5, 1.0, 0, doorPivot, 0.7);
+doorMesh.name = 'Front Door';
+doorMesh.userData.info = 'The front door — tap it to open or close it. Welcome home!';
+sph(0.06, 0xffd166, 0.88, 1.0, 0.07, doorPivot, 10, 8);
+scene.add(doorPivot);
+clickables.push(doorMesh);
+let doorOpen = false;
+let doorTarget = 0;
+{
+  const dl = makeLabel('Front Door', 0.8);
+  dl.position.set(0, 2.7, 3.6);
+  scene.add(dl); labels.push(dl);
+}
+
+// windows (surface-mounted frames + glowing glass)
+function makeWindow(x, y, z, rotY) {
+  const g = new THREE.Group();
+  box(1.3, 1.1, 0.06, TRIM, 0, 0, 0, g);
+  const glassMat = new THREE.MeshBasicMaterial({ color: 0x9fc8e8 });
+  const glass = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 0.9), glassMat);
+  glass.position.set(0, 0, 0.05);
+  g.add(glass);
+  box(0.06, 0.9, 0.08, TRIM, 0, 0, 0.05, g);
+  box(1.1, 0.06, 0.08, TRIM, 0, 0, 0.05, g);
+  g.position.set(x, y, z);
+  g.rotation.y = rotY;
+  scene.add(g);
+  windowGlass.push(glassMat);
+}
+makeWindow(-2.5, 1.5, 3.08, 0);
+makeWindow(2.5, 1.5, 3.08, 0);
+makeWindow(-2.5, 1.5, -3.08, Math.PI);
+makeWindow(2.5, 1.5, -3.08, Math.PI);
+makeWindow(-4.08, 1.5, 0, -Math.PI / 2);
+makeWindow(4.08, 1.5, 0, Math.PI / 2);
+
+// ---------- living room (x -4..0) ----------
+const living = new THREE.Group(); scene.add(living);
+function furnitureLabel(text, x, y, z, parent = scene, s = 0.7) {
+  const l = makeLabel(text, s);
+  l.position.set(x, y, z);
+  parent.add(l); labels.push(l);
+  return l;
+}
+// sofa
+{
+  const g = new THREE.Group();
+  box(2.2, 0.45, 0.9, 0xc96f4a, 0, 0.45, 0, g);
+  box(2.2, 0.75, 0.25, 0xc96f4a, 0, 0.8, -0.35, g);
+  box(0.25, 0.5, 0.9, 0xc96f4a, -1.0, 0.65, 0, g);
+  box(0.25, 0.5, 0.9, 0xc96f4a, 1.0, 0.65, 0, g);
+  box(0.95, 0.15, 0.75, 0xe8a87c, -0.5, 0.72, 0.05, g);
+  box(0.95, 0.15, 0.75, 0xe8a87c, 0.5, 0.72, 0.05, g);
+  g.position.set(-2, 0, -2.2);
+  living.add(g);
+  const m = g.children[0];
+  m.name = 'Cozy Sofa';
+  m.userData.info = 'The cozy sofa — soft cushions, perfect for reading or a movie night.';
+  clickables.push(m);
+  furnitureLabel('Sofa', -2, 1.7, -2.2);
+}
+// coffee table + rug
+{
+  const g = new THREE.Group();
+  box(1.2, 0.07, 0.6, 0x8a5a2e, 0, 0.42, 0, g);
+  [[-0.5, -0.22], [0.5, -0.22], [-0.5, 0.22], [0.5, 0.22]].forEach(p => {
+    box(0.07, 0.42, 0.07, 0x6e4a24, p[0], 0.21, p[1], g);
+  });
+  g.position.set(-2, 0, -0.9);
+  living.add(g);
+  const rug = cyl(1.5, 1.5, 0.04, 0xd96c6c, -2, 0.14, -0.9, living, 32);
+  rug.name = 'Rug';
+  rug.userData.info = 'A soft round rug in the middle of the living room.';
+  clickables.push(rug);
+}
+// TV + stand
+{
+  const g = new THREE.Group();
+  box(1.7, 0.5, 0.45, 0x5a3d24, 0, 0.25, 0, g);
+  const screen = box(1.6, 0.95, 0.08, 0x111418, 0, 1.05, 0, g, 0.4);
+  const glow = new THREE.Mesh(new THREE.PlaneGeometry(1.45, 0.8),
+    new THREE.MeshBasicMaterial({ color: 0x2a4a6e }));
+  glow.position.set(0, 1.05, -0.05);
+  g.add(glow);
+  g.position.set(-2, 0, 2.55);
+  living.add(g);
+  screen.name = 'TV';
+  screen.userData.info = 'The TV — movie nights start here. The screen glows softly in the evening.';
+  clickables.push(screen);
+  furnitureLabel('TV', -2, 2.1, 2.55);
+}
+// floor lamp (living room corner)
+{
+  const g = new THREE.Group();
+  cyl(0.03, 0.03, 1.6, 0x444444, 0, 0.8, 0, g);
+  const shade = cyl(0.22, 0.32, 0.35, 0xffd9a0, 0, 1.7, 0, g, 16);
+  shade.material = new THREE.MeshStandardMaterial({
+    color: 0xffd9a0, roughness: 0.8, emissive: 0xffb85c, emissiveIntensity: 0 });
+  g.position.set(-3.5, 0, 2.4);
+  living.add(g);
+  const pl = new THREE.PointLight(0xffc46b, 0, 8, 1.5);
+  pl.position.set(-3.5, 1.7, 2.4);
+  scene.add(pl); lampLights.push(pl);
+  const base = g.children[0];
+  base.name = 'Floor Lamp';
+  base.userData.info = 'The floor lamp — it glows warm and golden at night.';
+  clickables.push(base);
+  windowGlass.push(shade.material);
+}
+furnitureLabel('Living Room', -2, 3.1, 0);
+
+// ---------- kitchen (x 0..4, z 0..3) ----------
+// counter + stove
+{
+  const g = new THREE.Group();
+  box(3.0, 0.9, 0.65, 0x9aa5b1, 0, 0.45, 0, g);
+  box(3.1, 0.06, 0.75, 0xe8e2d4, 0, 0.93, 0, g);
+  [[-0.7, 0], [-0.25, 0], [0.2, 0], [0.65, 0]].forEach(p => {
+    cyl(0.14, 0.14, 0.03, 0x222222, p[0], 0.98, p[1], g, 16);
+  });
+  g.position.set(2, 0, 0.55);
+  scene.add(g);
+  const c = g.children[0];
+  c.name = 'Kitchen Counter';
+  c.userData.info = 'The kitchen counter and stove — where breakfast, lunch and dinner happen.';
+  clickables.push(c);
+  furnitureLabel('Kitchen', 2, 3.1, 1.5);
+}
+// fridge
+{
+  const g = new THREE.Group();
+  const body = box(0.95, 1.95, 0.8, 0xdfe6ea, 0, 0.98, 0, g, 0.5);
+  box(0.06, 0.5, 0.05, 0x888888, 0.35, 1.2, 0.42, g);
+  g.position.set(3.45, 0, 2.45);
+  scene.add(g);
+  body.name = 'Fridge';
+  body.userData.info = 'The fridge — cold drinks, fresh milk and midnight snacks inside.';
+  clickables.push(body);
+  furnitureLabel('Fridge', 3.45, 2.4, 2.45);
+}
+// dining table + chairs
+{
+  const g = new THREE.Group();
+  box(1.5, 0.08, 0.95, 0x8a5a2e, 0, 0.72, 0, g);
+  [[-0.65, -0.38], [0.65, -0.38], [-0.65, 0.38], [0.65, 0.38]].forEach(p => {
+    box(0.08, 0.72, 0.08, 0x6e4a24, p[0], 0.36, p[1], g);
+  });
+  // chairs
+  [[-0.4, -0.75], [0.4, -0.75], [-0.4, 0.75], [0.4, 0.75]].forEach(p => {
+    box(0.45, 0.06, 0.45, 0x7a9a5a, p[0], 0.45, p[1], g);
+    box(0.45, 0.5, 0.06, 0x7a9a5a, p[0], 0.7, p[1] + (p[1] > 0 ? 0.2 : -0.2), g);
+  });
+  g.position.set(2, 0, 1.9);
+  scene.add(g);
+  const t = g.children[0];
+  t.name = 'Dining Table';
+  t.userData.info = 'The dining table — four chairs, family meals and evening chai.';
+  clickables.push(t);
+}
+
+// ---------- bedroom (x 0..4, z -3..0) ----------
+// bed
+{
+  const g = new THREE.Group();
+  box(1.7, 0.3, 2.3, 0x6e4a24, 0, 0.3, 0, g);
+  box(1.6, 0.22, 2.15, 0xf5f0e6, 0, 0.55, 0, g);
+  box(1.65, 0.12, 1.2, 0x7a9ac6, 0, 0.68, 0.45, g); // blanket
+  box(0.6, 0.14, 0.4, 0xffffff, -0.4, 0.72, -0.85, g);
+  box(0.6, 0.14, 0.4, 0xffffff, 0.4, 0.72, -0.85, g);
+  box(1.7, 0.7, 0.12, 0x6e4a24, 0, 0.8, -1.15, g); // headboard
+  g.position.set(2.7, 0, -1.7);
+  scene.add(g);
+  const b = g.children[1];
+  b.name = 'Bed';
+  b.userData.info = 'The bed — soft pillows, a warm blanket and the best sleep in the house.';
+  clickables.push(b);
+  furnitureLabel('Bed', 2.7, 1.6, -1.7);
+  furnitureLabel('Bedroom', 2, 3.1, -1.5);
+}
+// bedside table + lamp
+{
+  const g = new THREE.Group();
+  box(0.5, 0.5, 0.45, 0x8a5a2e, 0, 0.25, 0, g);
+  cyl(0.03, 0.03, 0.4, 0x444444, 0, 0.7, 0, g);
+  const shade = cyl(0.12, 0.17, 0.18, 0xffd9a0, 0, 0.95, 0, g, 14);
+  shade.material = new THREE.MeshStandardMaterial({
+    color: 0xffd9a0, roughness: 0.8, emissive: 0xffb85c, emissiveIntensity: 0 });
+  g.position.set(1.3, 0, -2.6);
+  scene.add(g);
+  const pl = new THREE.PointLight(0xffc46b, 0, 6, 1.5);
+  pl.position.set(1.3, 1.0, -2.6);
+  scene.add(pl); lampLights.push(pl);
+  windowGlass.push(shade.material);
+}
+// wardrobe
+{
+  const g = new THREE.Group();
+  const w = box(1.3, 2.05, 0.6, 0x9a6a3a, 0, 1.02, 0, g, 0.8);
+  box(0.05, 1.8, 0.03, 0x6e4a24, 0, 1.02, 0.32, g);
+  g.position.set(0.7, 0, -2.65);
+  scene.add(g);
+  w.name = 'Wardrobe';
+  w.userData.info = 'The wardrobe — clothes, blankets and a few hidden treasures.';
+  clickables.push(w);
+}
+// bedroom rug
+{
+  const rug = cyl(1.1, 1.1, 0.04, 0x8a7ac6, 2.2, 0.14, -0.9, scene, 28);
+  rug.name = 'Rug';
+  rug.userData.info = 'A soft purple rug beside the bed — warm feet on cold mornings.';
+  clickables.push(rug);
+}
+
+// ---------- camera flights, tour, reset ----------
+let fly = null;
+let followObj = null;
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+function flyTo(getTo, getTg, dur = 2.2, onDone = null) {
+  fly = { t: 0, dur, fromPos: camera.position.clone(), fromTg: controls.target.clone(),
+          getTo, getTg, onDone };
+  controls.enabled = false;
+  chime();
+}
+function stopFly() { fly = null; controls.enabled = true; }
+const smooth = t => t * t * (3 - 2 * t);
+
+function resetView() {
+  followObj = null;
+  stopTour();
+  hideInfo();
+  controls.enabled = false;
+  controls.enableDamping = false;
+  controls.update(); // applies and zeroes residual damping delta/pan
+  controls.enableDamping = true;
+  camera.position.copy(HOME_POS);
+  controls.target.copy(HOME_TG);
+  controls.update();
+  controls.enabled = true;
+  setActiveRoom('exterior');
+}
+
+// room viewpoints
+const ROOMS = {
+  exterior: { pos: V(11, 8, 15), tg: V(0, 1, 0), caption: '' },
+  living: { pos: V(-2, 2.1, 2.4), tg: V(-2, 1.0, -2.2),
+    caption: 'The living room — a soft sofa, warm lamp light and movie nights by the TV.' },
+  kitchen: { pos: V(2, 2.1, 2.7), tg: V(2, 1.0, 0.6),
+    caption: 'The kitchen — fresh cooking, a fridge full of snacks and breakfast at the table.' },
+  bedroom: { pos: V(2, 2.1, -0.4), tg: V(2.4, 1.0, -2.4),
+    caption: 'The bedroom — a quiet corner to rest: soft bed, warm lamp, sweet dreams.' },
+};
+function setActiveRoom(key) {
+  document.querySelectorAll('.roomBtn').forEach(b => {
+    b.classList.toggle('active', b.dataset.room === key);
+  });
+}
+function goRoom(key) {
+  const r = ROOMS[key];
+  if (!r) return;
+  setActiveRoom(key);
+  flyTo(() => r.pos.clone(), () => r.tg.clone(), 2.0, () => {
+    if (r.caption) showInfo(key === 'exterior' ? 'The House' : document.querySelector(`[data-room="${key}"]`).textContent.trim(), r.caption);
+  });
+  if (key === 'exterior') hideInfo();
+}
+document.querySelectorAll('.roomBtn').forEach(b => {
+  b.addEventListener('click', () => { stopTour(); goRoom(b.dataset.room); });
+});
+
+// tour
+const TOUR_ORDER = ['exterior', 'living', 'kitchen', 'bedroom'];
+let tour = null;
+const tourBtn = document.getElementById('tourBtn');
+function startTour() {
+  tour = { i: 0, phase: 'fly', timer: 0 };
+  tourBtn.textContent = '⏹ Stop tour';
+  tourBtn.classList.add('active');
+  goTourStop(0);
+}
+function stopTour() {
+  if (!tour) return;
+  tour = null;
+  stopFly();
+  tourBtn.textContent = '🚀 Tour';
+  tourBtn.classList.remove('active');
+}
+function goTourStop(i) {
+  const key = TOUR_ORDER[i];
+  const r = ROOMS[key];
+  setActiveRoom(key);
+  tour.phase = 'fly';
+  flyTo(() => r.pos.clone(), () => r.tg.clone(), 2.2, () => {
+    if (!tour) return;
+    tour.phase = 'show'; tour.timer = 0;
+    if (r.caption) showInfo(document.querySelector(`[data-room="${key}"]`).textContent.trim(), r.caption);
+    else hideInfo();
+  });
+}
+tourBtn.addEventListener('click', () => { tour ? stopTour() : startTour(); });
+document.getElementById('resetBtn').addEventListener('click', resetView);
+
+// ---------- info card ----------
+const infoBox = document.getElementById('info');
+function showInfo(name, text) {
+  document.getElementById('infoName').textContent = name;
+  document.getElementById('infoText').textContent = text || '';
+  infoBox.classList.add('show');
+}
+function hideInfo() { infoBox.classList.remove('show'); }
+document.getElementById('infoClose').addEventListener('click', hideInfo);
+
+// ---------- interaction: tap door / furniture ----------
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+let downPos = null;
+renderer.domElement.addEventListener('pointerdown', e => { downPos = [e.clientX, e.clientY]; });
+renderer.domElement.addEventListener('pointercancel', () => { downPos = null; });
+renderer.domElement.addEventListener('pointerup', e => {
+  if (!downPos) return;
+  const moved = Math.hypot(e.clientX - downPos[0], e.clientY - downPos[1]);
+  downPos = null;
+  if (moved > 6) return;
+  if (!controls.enabled) return; // ignore taps while a scripted flight is running
+  pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
+  pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
+  raycaster.setFromCamera(pointer, camera);
+  const hit = raycaster.intersectObjects(clickables, false)[0];
+  if (!hit) return;
+  const mesh = hit.object;
+  if (tour) stopTour();
+  chime();
+  if (mesh.name === 'Front Door') {
+    doorOpen = !doorOpen;
+    doorTarget = doorOpen ? -1.9 : 0;
+    showInfo('Front Door', doorOpen ? 'The door swings open — come on in!' : 'The door closes with a soft click.');
+    return;
+  }
+  showInfo(mesh.name, mesh.userData.info);
+});
+
+// ---------- roof toggle ----------
+const roofBtn = document.getElementById('roofBtn');
+let roofHidden = false;
+roofBtn.addEventListener('click', () => {
+  roofHidden = !roofHidden;
+  roofGroup.visible = !roofHidden;
+  roofBtn.textContent = roofHidden ? '🏠 Show roof' : '🏠 Hide roof';
+  roofBtn.classList.toggle('active', roofHidden);
+});
+
+// ---------- day / night ----------
+let isNight = false;
+const nightBtn = document.getElementById('nightBtn');
+function setNight(night) {
+  isNight = night;
+  scene.background.set(night ? 0x0b1026 : 0x87ceeb);
+  scene.fog.color.set(night ? 0x0b1026 : 0x87ceeb);
+  hemi.intensity = night ? 0.25 : 0.9;
+  sunLight.intensity = night ? 0.15 : 1.6;
+  sunLight.color.set(night ? 0x9fb4ff : 0xfff2d0);
+  sunSprite.visible = !night;
+  moonSprite.visible = night;
+  stars.visible = night;
+  windowGlass.forEach(m => {
+    if (m.emissive !== undefined) { m.emissiveIntensity = night ? 1.2 : 0; }
+    else if (m.color) { m.color.set(night ? 0xffc46b : 0x9fc8e8); }
+  });
+  lampLights.forEach(l => { l.intensity = night ? 1.4 : 0; });
+  nightBtn.textContent = night ? '☀️ Day' : '🌙 Night';
+  nightBtn.classList.toggle('active', night);
+}
+nightBtn.addEventListener('click', () => setNight(!isNight));
+
+// ---------- other UI ----------
+let paused = false;
+let labelsOn = true;
+document.getElementById('labelBtn').addEventListener('click', (e) => {
+  labelsOn = !labelsOn;
+  labels.forEach(l => { l.visible = labelsOn; });
+  e.currentTarget.classList.toggle('active', !labelsOn);
+});
+document.getElementById('fsBtn').addEventListener('click', () => {
+  if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
+  else document.exitFullscreen();
+});
+
+// ---------- resize + animate ----------
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+const clock = new THREE.Clock();
+let firstFrame = true;
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const t = clock.elapsedTime;
+
+  // clouds drift
+  if (!paused) {
+    clouds.forEach((c, i) => {
+      c.position.x += dt * (0.4 + i * 0.12);
+      if (c.position.x > 45) c.position.x = -45;
+    });
+  }
+  // door swing
+  doorPivot.rotation.y += (doorTarget - doorPivot.rotation.y) * Math.min(dt * 5, 1);
+
+  // camera flight
+  if (fly) {
+    fly.t += dt;
+    const k = smooth(Math.min(fly.t / fly.dur, 1));
+    const toPos = fly.getTo();
+    const toTg = fly.getTg();
+    camera.position.lerpVectors(fly.fromPos, toPos, k);
+    controls.target.lerpVectors(fly.fromTg, toTg, k);
+    if (fly.t >= fly.dur) {
+      const cb = fly.onDone;
+      fly = null;
+      controls.enabled = true;
+      if (cb) cb();
+    }
+  } else if (followObj) {
+    const wp = followObj.getWorldPosition(new THREE.Vector3());
+    const delta = wp.clone().sub(controls.target);
+    camera.position.add(delta);
+    controls.target.copy(wp);
+  }
+  // tour timing
+  if (tour && tour.phase === 'show') {
+    tour.timer += dt;
+    if (tour.timer > 5) {
+      tour.i++;
+      if (tour.i >= TOUR_ORDER.length) { stopTour(); hideInfo(); resetView(); }
+      else goTourStop(tour.i);
+    }
+  }
+  controls.update();
+  renderer.render(scene, camera);
+  if (firstFrame) {
+    firstFrame = false;
+    document.getElementById('loading').classList.add('done');
+  }
+}
+animate();
+</script>
+</body>
+</html>
